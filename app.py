@@ -252,6 +252,6 @@ with tab_sucursal:
 # PESTAÑA 2: INFORMACIÓN DE MARKETING
 # ============================================================
 with tab_marketing:
-    st.subheader("Origen de Datos Central")
+    st.subheader("Origen de Datos Central - Noviembre 2026")
     st.info("ℹ️ La aplicación lee las promociones por defecto directamente desde la carpeta de Google Drive.")
     st.write("Cada vez que el equipo de Marketing reemplace o edite este archivo en Google Drive, todas las sucursales verán la información actualizada sin necesidad de reiniciar la web.")
