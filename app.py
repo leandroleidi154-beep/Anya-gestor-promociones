@@ -25,6 +25,46 @@ def obtener_ruta_imagen(nombre_buscado):
             return os.path.join(CARPETA_RECURSOS, archivo)
     return None
 
+def normalizar_codigo_barra(valor):
+    if pd.isna(valor):
+        return ""
+    texto = str(valor).strip()
+    if texto.endswith(".0"):
+        texto = texto[:-2]
+    return texto
+
+def extraer_codigos_listados_anteriores(archivos_anteriores):
+    codigos_previos = set()
+    nombres_archivos = []
+
+    for archivo in archivos_anteriores:
+        nombres_archivos.append(archivo.name)
+        try:
+            xls = pd.ExcelFile(archivo)
+            for hoja in xls.sheet_names:
+                df_prev = pd.read_excel(xls, sheet_name=hoja)
+                if df_prev.empty:
+                    continue
+
+                col_codigo = None
+                for col in df_prev.columns:
+                    col_limpia = str(col).strip().lower()
+                    if "código" in col_limpia or "codigo" in col_limpia or "barra" in col_limpia:
+                        col_codigo = col
+                        break
+
+                if col_codigo is not None:
+                    codigos_limpios = (
+                        df_prev[col_codigo]
+                        .dropna()
+                        .apply(normalizar_codigo_barra)
+                    )
+                    codigos_previos.update(c for c in codigos_limpios if c)
+        except Exception as e:
+            st.warning(f"No se pudo leer el listado anterior '{archivo.name}': {e}")
+
+    return codigos_previos, nombres_archivos
+
 RUTA_LOGO = obtener_ruta_imagen("gata_logo")
 RUTA_PENSANDO = obtener_ruta_imagen("gata_pensando")
 RUTA_EXITO = obtener_ruta_imagen("gata_exito")
@@ -191,7 +231,24 @@ with tab_sucursal:
                 if sel:
                     promociones_filtradas = promociones_df[promociones_df["Hoja"].astype(str).isin(sel)]
 
-            # --- TODO ESTO AHORA ESTÁ DENTRO DEL `if archivo_stock_subido is not None:` ---
+            st.divider()
+            st.write("**4. Función extra: Comparar con listados anteriores (opcional)**")
+
+            filtrar_solo_novedades = st.checkbox(
+                "🆕 Mostrar solo productos nuevos respecto a listados anteriores",
+                value=False,
+                help="Subí uno o más reportes de promociones en stock generados antes para ver solo los productos que no aparecían en ellos."
+            )
+
+            listados_previos_subidos = []
+            if filtrar_solo_novedades:
+                listados_previos_subidos = st.file_uploader(
+                    "Seleccioná uno o más listados anteriores (.xlsx)",
+                    type=["xlsx"],
+                    accept_multiple_files=True,
+                    key="uploader_listados_anteriores"
+                )
+
             st.divider()
 
             # Opción para separar las hojas de control
@@ -205,11 +262,27 @@ with tab_sucursal:
                 with st.spinner("Cruzando promociones con el stock..."):
                     stock_df = leer_stock(ruta_stock_temp)
                     resultado = cruzar_promociones_stock(promociones_filtradas, stock_df)
+
+                    if not resultado.empty and filtrar_solo_novedades and listados_previos_subidos:
+                        codigos_previos, refs = extraer_codigos_listados_anteriores(listados_previos_subidos)
+                        if codigos_previos and "Código de Barras" in resultado.columns:
+                            total_antes = len(resultado)
+                            codigos_actuales = resultado["Código de Barras"].apply(normalizar_codigo_barra)
+                            resultado = resultado[~codigos_actuales.isin(codigos_previos)].copy()
+                            if not resultado.empty:
+                                resultado["Referencia Anterior"] = ", ".join(refs)
+                            st.info(
+                                f"ℹ️ Comparado contra {len(refs)} listado(s) anterior(es): "
+                                f"se descartaron {total_antes - len(resultado)} ya existentes y quedaron {len(resultado)} producto(s) nuevo(s)."
+                            )
                 
                 if resultado.empty:
                     col_triste_txt, col_triste_img = st.columns([2.5, 1])
                     with col_triste_txt:
-                        st.error("No se encontraron coincidencias para los productos de tu stock con la selección realizada.")
+                        if filtrar_solo_novedades and listados_previos_subidos:
+                            st.warning("No se encontraron productos nuevos respecto a los listados anteriores seleccionados.")
+                        else:
+                            st.error("No se encontraron coincidencias para los productos de tu stock con la selección realizada.")
                     with col_triste_img:
                         if RUTA_TRISTE:
                             st.image(RUTA_TRISTE, width=160)
@@ -252,6 +325,6 @@ with tab_sucursal:
 # PESTAÑA 2: INFORMACIÓN DE MARKETING
 # ============================================================
 with tab_marketing:
-    st.subheader("Origen de Datos Central - Noviembre 2026")
+    st.subheader("Origen de Datos Central - Diciembre 2026")
     st.info("ℹ️ La aplicación lee las promociones por defecto directamente desde la carpeta de Google Drive.")
     st.write("Cada vez que el equipo de Marketing reemplace o edite este archivo en Google Drive, todas las sucursales verán la información actualizada sin necesidad de reiniciar la web.")
