@@ -487,6 +487,5 @@ with tab_vencimientos:
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 use_container_width=True
             )
-```[cite: 9]
 
-Probá subirlo y fijate cómo responde en la pestaña **⏰ Vencimientos**; si notás que alguna columna de fecha viene con otro formato o querés sumar algún filtro adicional (como por proveedor o línea dentro de las alertas), lo ajustamos enseguida.
+
