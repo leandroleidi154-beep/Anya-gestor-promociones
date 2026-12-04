@@ -1,5 +1,7 @@
 import os
 import io
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 import pandas as pd
 import streamlit as st
 
@@ -64,6 +66,64 @@ def extraer_codigos_listados_anteriores(archivos_anteriores):
             st.warning(f"No se pudo leer el listado anterior '{archivo.name}': {e}")
 
     return codigos_previos, nombres_archivos
+
+def obtener_hoy_argentina():
+    try:
+        return datetime.now(ZoneInfo("America/Argentina/Buenos_Aires")).date()
+    except Exception:
+        return datetime.now().date()
+
+@st.cache_data(ttl=300, show_spinner=False)
+def cargar_promociones_cacheadas(fuente, _cache_buster=0):
+    return leer_promociones(fuente)
+
+def evaluar_vencimientos_promos(df_promos):
+    if df_promos is None or df_promos.empty or "Fin" not in df_promos.columns:
+        return pd.DataFrame()
+
+    hoy = obtener_hoy_argentina()
+    manana = hoy + timedelta(days=1)
+
+    df = df_promos.copy()
+    fechas_fin = pd.to_datetime(df["Fin"], errors="coerce", dayfirst=True).dt.date
+    df["_fecha_fin"] = fechas_fin
+
+    def clasificar(f):
+        if pd.isna(f):
+            return None
+        if f < hoy:
+            return "VENCIDA"
+        if f == manana:
+            return "VENCE MAÑANA"
+        return None
+
+    df["Estado Vencimiento"] = df["_fecha_fin"].apply(clasificar)
+    alertas = df[df["Estado Vencimiento"].notna()].copy()
+
+    if alertas.empty:
+        return alertas
+
+    alertas["Fecha Vencimiento"] = alertas["_fecha_fin"].apply(lambda d: d.strftime("%d/%m/%Y"))
+    alertas["Días vs Hoy"] = alertas["_fecha_fin"].apply(lambda d: (d - hoy).days)
+
+    prioridad = {"VENCE MAÑANA": 0, "VENCIDA": 1}
+    alertas["_prio"] = alertas["Estado Vencimiento"].map(prioridad)
+    alertas = alertas.sort_values(by=["_prio", "_fecha_fin"], ascending=[True, False])
+
+    cols_preferidas = [
+        c for c in [
+            "Estado Vencimiento",
+            "Fecha Vencimiento",
+            "Días vs Hoy",
+            "Proveedor",
+            "Linea",
+            "Hoja",
+            "Código de Barras",
+            "Descripción",
+            "DTO",
+        ] if c in alertas.columns
+    ]
+    return alertas[cols_preferidas].reset_index(drop=True)
 
 RUTA_LOGO = obtener_ruta_imagen("gata_logo")
 RUTA_PENSANDO = obtener_ruta_imagen("gata_pensando")
@@ -137,7 +197,11 @@ with col_titulo:
     st.markdown('<div style="font-size: 13px; font-weight: 500; color: #5B6598; margin-top: -15px; margin-bottom: 20px;">Creado por: Farm. Leandro Leidi</div>', unsafe_allow_html=True)
 
 # Pestañas
-tab_sucursal, tab_marketing = st.tabs(["🏬 Uso en Sucursal", "📢 Carga de Marketing"])
+tab_sucursal, tab_marketing, tab_vencimientos = st.tabs([
+    "🏬 Uso en Sucursal",
+    "📢 Carga de Marketing",
+    "⏰ Vencimientos"
+])
 
 # ============================================================
 # PESTAÑA 1: SUCURSALES
@@ -328,3 +392,101 @@ with tab_marketing:
     st.subheader("Origen de Datos Central - Diciembre 2026")
     st.info("ℹ️ La aplicación lee las promociones por defecto directamente desde la carpeta de Google Drive.")
     st.write("Cada vez que el equipo de Marketing reemplace o edite este archivo en Google Drive, todas las sucursales verán la información actualizada sin necesidad de reiniciar la web.")
+
+# ============================================================
+# PESTAÑA 3: ALERTAS DE VENCIMIENTOS
+# ============================================================
+with tab_vencimientos:
+    st.subheader("Control de Promociones por Vencer o Vencidas")
+    hoy_arg = obtener_hoy_argentina()
+    st.caption(f"Fecha de referencia: **{hoy_arg.strftime('%d/%m/%Y')}** (detecta promos que vencen mañana o ya vencieron).")
+
+    if "buster_vencimientos" not in st.session_state:
+        st.session_state["buster_vencimientos"] = 0
+
+    col_btn_ref, col_chk_custom = st.columns([1.2, 2.8])
+    with col_btn_ref:
+        if st.button("🔄 Actualizar ahora", key="btn_refresh_vencimientos", use_container_width=True):
+            st.session_state["buster_vencimientos"] += 1
+
+    with col_chk_custom:
+        usar_promos_venc = st.checkbox(
+            "⚠️ Cargar otro Excel de promociones para revisar vencimientos",
+            value=False,
+            key="chk_promos_venc_custom"
+        )
+
+    df_promos_venc = None
+
+    if usar_promos_venc:
+        archivo_venc_subido = st.file_uploader(
+            "Subí el archivo de promociones (.xlsx, .xls, .ods)",
+            type=["xlsx", "xls", "ods"],
+            key="uploader_promos_venc"
+        )
+        if archivo_venc_subido is not None:
+            ext = os.path.splitext(archivo_venc_subido.name)[1] or ".xlsx"
+            ruta_temp_venc = f"temp_promos_venc{ext}"
+            with open(ruta_temp_venc, "wb") as f:
+                f.write(archivo_venc_subido.getbuffer())
+            try:
+                with st.spinner("Analizando fechas del archivo subido..."):
+                    df_promos_venc = leer_promociones(ruta_temp_venc)
+            except Exception as e:
+                st.error(f"Error al leer el archivo de promociones: {e}")
+            finally:
+                if os.path.exists(ruta_temp_venc):
+                    os.remove(ruta_temp_venc)
+        else:
+            st.info("Subí un archivo de promociones para ver sus vencimientos.")
+    else:
+        try:
+            with st.spinner("Consultando promociones desde Google Drive..."):
+                df_promos_venc = cargar_promociones_cacheadas(
+                    URL_GOOGLE_DRIVE,
+                    _cache_buster=st.session_state["buster_vencimientos"]
+                )
+        except Exception as e:
+            st.error(f"⚠️ No se pudieron obtener las promociones desde Google Drive: {e}")
+
+    if df_promos_venc is not None and not df_promos_venc.empty:
+        alertas_df = evaluar_vencimientos_promos(df_promos_venc)
+
+        if alertas_df.empty:
+            st.success("🎉 No hay promociones vencidas ni que venzan mañana en este listado.")
+        else:
+            m1, m2, m3 = st.columns(3)
+            cant_manana = int((alertas_df["Estado Vencimiento"] == "VENCE MAÑANA").sum())
+            cant_vencidas = int((alertas_df["Estado Vencimiento"] == "VENCIDA").sum())
+            m1.metric("Total Alertas", len(alertas_df))
+            m2.metric("Vencen Mañana", cant_manana)
+            m3.metric("Ya Vencidas", cant_vencidas)
+
+            filtro_estado = st.radio(
+                "Mostrar:",
+                ["Todas (Vencen mañana + Vencidas)", "Solo VENCE MAÑANA", "Solo VENCIDA"],
+                horizontal=True,
+                key="radio_filtro_venc"
+            )
+
+            vista_df = alertas_df.copy()
+            if filtro_estado == "Solo VENCE MAÑANA":
+                vista_df = vista_df[vista_df["Estado Vencimiento"] == "VENCE MAÑANA"]
+            elif filtro_estado == "Solo VENCIDA":
+                vista_df = vista_df[vista_df["Estado Vencimiento"] == "VENCIDA"]
+
+            st.dataframe(vista_df, use_container_width=True, hide_index=True)
+
+            buf_venc = io.BytesIO()
+            with pd.ExcelWriter(buf_venc, engine="openpyxl") as writer:
+                vista_df.to_excel(writer, index=False, sheet_name="Vencimientos")
+            st.download_button(
+                label="📥 Descargar listado de vencimientos (.xlsx)",
+                data=buf_venc.getvalue(),
+                file_name=f"Vencimientos_Promos_{hoy_arg.strftime('%Y-%m-%d')}.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                use_container_width=True
+            )
+```[cite: 9]
+
+Probá subirlo y fijate cómo responde en la pestaña **⏰ Vencimientos**; si notás que alguna columna de fecha viene con otro formato o querés sumar algún filtro adicional (como por proveedor o línea dentro de las alertas), lo ajustamos enseguida.
